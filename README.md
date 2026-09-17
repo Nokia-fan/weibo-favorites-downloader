@@ -4,6 +4,12 @@
 
 > 项目仍处于试验阶段。微博网页结构或接口变化后，扩展可能需要同步更新。
 
+## 中文用户快速入口
+
+- **[下载最新版 v0.1.0（ZIP）](https://github.com/Nokia-fan/weibo-favorites-downloader/releases/download/v0.1.0/weibo-favorites-downloader-v0.1.0.zip)**
+- 下载后解压，在浏览器扩展管理页选择其中的 `src` 文件夹。
+- GitHub 页面上的 `Code` 表示“代码/下载”，`Releases` 表示“版本下载”。直接使用上面的中文链接即可。
+
 ## 功能
 
 - 自动滚动并扫描当前打开的微博收藏页
@@ -84,3 +90,7 @@ python -m json.tool src/manifest.json
 
 [MIT License](LICENSE)
 
+## 创作与协助
+
+- **项目作者与维护者：** [Nokia-fan](https://github.com/Nokia-fan)
+- **AI 创作与开发助手：** OpenAI Codex / ChatGPT，参与代码整理、公开发布检查、文档编写和发布准备。

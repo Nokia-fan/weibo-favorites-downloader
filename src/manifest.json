@@ -1,8 +1,14 @@
 {
   "manifest_version": 3,
   "name": "微博收藏媒体批量下载",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "在当前已登录的微博收藏页批量下载图片、视频和完整微博元数据。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
   "permissions": [
     "downloads",
     "storage",
@@ -18,7 +24,11 @@
     "service_worker": "service_worker.js"
   },
   "action": {
-    "default_title": "下载微博收藏媒体"
+    "default_title": "下载微博收藏媒体",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
   },
   "content_scripts": [
     {

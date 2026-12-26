@@ -14,9 +14,11 @@ function setStorage(values) {
 function safeComponent(value, fallback = '未命名') {
   const cleaned = String(value || fallback)
     .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
-    .replace(/[. ]+$/g, '')
-    .trim();
-  return (cleaned || fallback).slice(0, 80);
+    .trimStart()
+    .slice(0, 80)
+    .replace(/[\uD800-\uDBFF]$/, '')
+    .replace(/[.\s]+$/, '');
+  return cleaned || fallback;
 }
 
 function notify(tabId, payload) {

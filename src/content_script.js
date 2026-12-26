@@ -3,28 +3,85 @@
     running: false,
     seenPostIds: new Set(),
     enqueued: 0,
+    scanFailed: 0,
+    phase: '尚未扫描',
+    scanError: '',
+    results: new Map(),
+    overlaps: 0,
     completed: 0,
     failed: 0,
-    panel: null,
-    label: null
+    downloadError: null,
+    panel: null
   };
 
   const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-  function showPanel(text) {
+  function renderPanel() {
     if (!state.panel) {
-      const panel = document.createElement('div');
+      const panel = document.createElement('details');
       panel.id = 'weibo-favorites-downloader-status';
+      panel.open = true;
       panel.style.cssText = [
-        'position:fixed', 'right:18px', 'bottom:18px', 'z-index:2147483647',
+        'position:fixed', 'right:12px', 'bottom:12px', 'z-index:2147483647',
         'padding:10px 14px', 'border-radius:8px', 'background:#222',
-        'color:#fff', 'font:13px/1.4 sans-serif', 'box-shadow:0 2px 12px #0006',
-        'max-width:420px', 'white-space:pre-wrap'
+        'color:#fff', 'font:13px/1.6 sans-serif', 'box-shadow:0 2px 12px #0006',
+        'box-sizing:border-box', 'max-width:min(420px, 100vw - 24px)',
+        'max-height:calc(100vh - 24px)', 'overflow:auto', 'overflow-wrap:anywhere'
       ].join(';');
+      const summary = document.createElement('summary');
+      summary.style.cssText = 'cursor:pointer;font-weight:bold';
+      summary.title = '点击收起或展开详情';
+      const details = document.createElement('div');
+      details.style.cssText = 'white-space:pre-wrap;margin-top:6px;border-top:1px solid #ffffff40;padding-top:6px';
+      details.setAttribute('role', 'status');
+      panel.append(summary, details);
       document.documentElement.appendChild(panel);
-      state.panel = panel;
+      state.panel = { summary, details };
     }
-    state.panel.textContent = text;
+
+    const pending = state.results.size - state.completed - state.failed;
+    const settled = state.results.size ? `后台成功 ${state.completed}` : '暂无下载';
+    state.panel.summary.textContent = [
+      state.phase,
+      state.scanFailed && `扫描失败 ${state.scanFailed}`,
+      pending ? `后台待确认 ${pending}` : settled,
+      state.failed && `后台失败 ${state.failed}`
+    ].filter(Boolean).join(' · ');
+    state.panel.details.textContent = [
+      `本轮扫描　发现 ${state.seenPostIds.size} · 已提交 ${state.enqueued} · 失败 ${state.scanFailed}`,
+      `本页后台　成功 ${state.completed} · 失败 ${state.failed} · 待确认 ${pending}`,
+      pending && '后台可继续处理，请保持页面开启。',
+      state.overlaps && `其中 ${state.overlaps} 条重复提交，后台可能合并任务，无法确认是否全部结束。`,
+      state.scanError,
+      state.downloadError?.text,
+      (state.scanFailed || state.failed || state.phase === '扫描中断') && !state.running &&
+        '点击扩展图标可重试，已完成的文件会跳过。'
+    ].filter(Boolean).join('\n');
+  }
+
+  function setResult(key, result) {
+    const previous = state.results.get(key);
+    if (previous?.overlap) state.overlaps -= 1;
+    if (previous?.status === 'complete') state.completed -= 1;
+    if (previous?.status === 'failed') state.failed -= 1;
+    if (!result) {
+      state.results.delete(key);
+      return;
+    }
+    if (result.overlap) state.overlaps += 1;
+    if (result.status === 'complete') state.completed += 1;
+    if (result.status === 'failed') state.failed += 1;
+    state.results.set(key, result);
+  }
+
+  function recordReply(key, status) {
+    const remaining = (state.results.get(key)?.pending || 0) - 1;
+    // The worker may merge queued duplicates without reporting which ones it merged.
+    setResult(key, remaining > 0 ? { pending: remaining, overlap: true, last: status } : { status });
+  }
+
+  function requireFavoritesPage() {
+    if (!isLikelyFavoritesPage()) throw new Error('已离开我的收藏，停止扫描。');
   }
 
   function isLikelyFavoritesPage() {
@@ -210,36 +267,51 @@
     try {
       response = await fetchStatus(id);
     } catch (error) {
-      state.failed += 1;
-      showPanel(`读取微博 ${id} 失败：${error.message}`);
+      state.scanFailed += 1;
+      state.scanError = `读取微博 ${id} 失败：${error.message}`;
+      renderPanel();
       return;
     }
 
+    requireFavoritesPage();
     const post = normalizePost(response, id);
     if (!post.media.length) return;
+    const previous = state.results.get(post.favoriteId);
+    // Track the submission before awaiting the reply so an early result cannot be overwritten.
+    const submission = { pending: (previous?.pending || 0) + 1, overlap: Boolean(previous?.pending) };
+    setResult(post.favoriteId, submission);
+    renderPanel();
     try {
       await chrome.runtime.sendMessage({ type: 'enqueue-post', post });
     } catch (error) {
-      state.failed += 1;
-      showPanel(`微博 ${id} 加入下载队列失败：${error.message}`);
+      const current = state.results.get(post.favoriteId);
+      if (current === submission) setResult(post.favoriteId, previous);
+      else if (current?.pending) recordReply(post.favoriteId, current.last);
+      state.scanFailed += 1;
+      state.scanError = `微博 ${id} 加入下载队列失败：${error.message}`;
+      renderPanel();
       return;
     }
     state.enqueued += 1;
-    showPanel(`已加入下载队列：${state.enqueued} 条微博\n当前页面继续扫描中…`);
+    renderPanel();
   }
 
   async function startScan() {
     if (state.running) return;
+    state.seenPostIds.clear();
+    state.enqueued = 0;
+    state.scanFailed = 0;
     if (!isLikelyFavoritesPage()) {
-      showPanel('请先在当前标签页打开微博“我的收藏”，再点击扩展按钮。');
+      state.phase = '请打开我的收藏';
+      state.scanError = '请先在当前标签页打开微博“我的收藏”，再点击扩展按钮。';
+      renderPanel();
       return;
     }
 
     state.running = true;
-    state.seenPostIds.clear();
-    state.enqueued = 0;
-    state.failed = 0;
-    showPanel('开始扫描微博收藏夹…');
+    state.scanError = '';
+    state.phase = '扫描中';
+    renderPanel();
 
     let idleRounds = 0;
     try {
@@ -250,7 +322,9 @@
           if (state.seenPostIds.has(id)) continue;
           state.seenPostIds.add(id);
           newCount += 1;
+          renderPanel();
           await enqueuePost(id);
+          requireFavoritesPage();
         }
 
         if (newCount === 0) idleRounds += 1;
@@ -259,21 +333,32 @@
 
         window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
         await sleep(1200);
+        requireFavoritesPage();
       }
-      showPanel(`收藏夹扫描完成。\n发现 ${state.seenPostIds.size} 条微博，加入 ${state.enqueued} 条媒体微博。\n下载队列会在后台继续执行。`);
+      state.phase = '扫描结束';
+    } catch (error) {
+      state.phase = '扫描中断';
+      state.scanError = `扫描中断：${error.message}`;
     } finally {
       state.running = false;
+      renderPanel();
     }
   }
 
   chrome.runtime.onMessage.addListener((message) => {
     if (message?.type === 'start-scan') startScan();
-    if (message?.type === 'download-progress') {
-      if (message.status === 'complete') state.completed += 1;
-      if (message.status === 'failed' || message.status === 'media-failed' || message.status === 'metadata-failed') state.failed += 1;
-      if (message.status === 'complete') {
-        showPanel(`后台下载完成：${state.completed} 条微博\n失败或待重试：${state.failed} 条`);
-      }
+    if (message?.type !== 'download-progress' || !message.postKey) return;
+
+    const { postKey, status } = message;
+    if (status === 'media-failed' || status === 'metadata-failed') {
+      const kind = status === 'media-failed' ? '媒体下载' : '元数据保存';
+      state.downloadError = { postKey, text: `最近异常（${kind}）：${message.message || postKey}` };
+    } else if (status === 'complete' || status === 'failed') {
+      recordReply(postKey, status);
+      if (status === 'complete' && state.downloadError?.postKey === postKey) state.downloadError = null;
+    } else {
+      return;
     }
+    renderPanel();
   });
 })();
